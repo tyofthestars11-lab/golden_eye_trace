@@ -104,8 +104,8 @@
       "offset_at_top_of_range_rungs": -1.436587,
       "below_sample_floor_rungs": 0.756926,
       "scores": false,
-      "verdict": "Checked against both registered windows and the sample rule, and logged so the check is on the record. It does not score: it lies outside the sample window at both ends of the quoted redshift range, and its redshift is photometric rather than measured. Nothing in the registration moves.",
-      "note": "The six readings above are recomputed from z, its uncertainty and the DM by tests/test_frb_lattice.py; they are not copied into this file by hand."
+      "verdict": "Checked against both registered windows and the sample rule, and logged so the check is on the record. Its address: FRB 20261031B, z = 0.6, DM = 581.4 pc cm-3, A = 12.166395, z*DM = 348.840, offset = -1.756926 rungs; at the top of the quoted redshift range: A = 12.486734, z*DM = 348.840, offset = -1.436587 rungs. It does not score: it lies outside both registered windows at both ends of the quoted redshift range, 0.756926 rungs below the sample floor at z and 0.436587 rungs below at the top of the range, and its redshift is photometric rather than measured. Nothing in the registration moves.",
+      "note": "The six readings above are recomputed from z, z_uncertainty and dm_pc_cm3 by tests/test_frb_lattice.py, and this verdict and this note are generated from those readings; none of them is copied into this file by hand."
     }
   ],
   "limitations": [

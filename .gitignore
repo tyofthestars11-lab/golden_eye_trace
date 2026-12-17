@@ -5,3 +5,4 @@ data/
 
 # audit-only clone; not vendored into this repository
 /phi-quantum-pulses/
+.venv/

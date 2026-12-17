@@ -27,9 +27,11 @@ The record's sentences are written the same way: prereg_prose() fills
 'why_this_pair', 'reading' and 'prior_note' from the same readings, so a quoted
 number cannot outlive the sample that produced it. A burst that was checked and
 did not score is logged under 'external_checks' with its address recomputed
-from the published redshift and DM, and its status stays open. The writer is
-exercised on a copy of the record holding a second logged burst, so logging
-another check is known to leave the first one alone.
+from the published redshift and DM, and its status stays open. Its verdict and
+note are filled from the same recomputation, so a logged burst cannot claim
+something its address no longer supports. The writer is exercised on a copy of
+the record holding a second logged burst, so logging another check is known to
+leave the first one alone.
 """
 
 from __future__ import annotations
@@ -320,6 +322,85 @@ def external_check_readings(entry: dict, record: dict) -> dict:
     }
 
 
+def _in_window(value: float, bounds) -> bool:
+    low, high = (float(bound) for bound in bounds)
+    return low <= value <= high
+
+
+def external_check_prose(entry: dict, record: dict) -> dict:
+    """A logged burst's verdict and note, written from its recomputed readings."""
+    readings = external_check_readings(entry, record)
+    total = readings["total_address"]
+    top = readings["total_address_at_top_of_redshift"]
+    product = readings["redshift_times_dm"]
+    offset = readings["offset_from_target_rungs"]
+    top_offset = readings["offset_at_top_of_range_rungs"]
+    below = readings["below_sample_floor_rungs"]
+    floor = float(record["anchor"]["to"]["A"])
+    prediction = record["prediction"]["window_A"]
+    control = record["control_window"]["window_A"]
+    hit_prediction = any(_in_window(value, prediction) for value in (total, top))
+    hit_control = any(_in_window(value, control) for value in (total, top))
+    address_text = (
+        f"{entry['name']}, z = {entry['z']}, DM = {entry['dm_pc_cm3']} pc cm-3, "
+        f"A = {total:.6f}, z*DM = {product:.3f}, offset = {offset:+.6f} rungs"
+    )
+    top_text = (
+        f"A = {top:.6f}, z*DM = {product:.3f}, offset = {top_offset:+.6f} rungs"
+    )
+    if hit_prediction or hit_control:
+        reached = []
+        if hit_prediction:
+            reached.append("prediction")
+        if hit_control:
+            reached.append("control")
+        windows = " window and the ".join(reached)
+        verdict = (
+            f"Address: {address_text}. At the top of the quoted redshift range: "
+            f"{top_text}. Checked against both registered windows and the sample "
+            f"rule; the quoted range reaches the registered {windows} window. "
+            "Logged so the check is on the record. It remains unscored: its "
+            "address is reported first, its scores field stays false, and "
+            "nothing in the registration moves."
+        )
+    else:
+        if total < floor and top < floor:
+            floor_text = (
+                f"{below:.6f} rungs below the sample floor at z and "
+                f"{floor - top:.6f} rungs below at the top of the range"
+            )
+        elif total < floor <= top:
+            floor_text = (
+                f"{below:.6f} rungs below the sample floor at z and "
+                f"{top - floor:.6f} rungs above it at the top of the range"
+            )
+        else:
+            floor_text = (
+                f"{-below:.6f} rungs above the sample floor at z and "
+                f"{abs(top - floor):.6f} rungs from it at the top of the range"
+            )
+        kind = entry["z_kind"]
+        redshift_text = (
+            "its redshift is measured" if kind == "spectroscopic"
+            else f"its redshift is {kind} rather than measured"
+        )
+        verdict = (
+            "Checked against both registered windows and the sample rule, and "
+            f"logged so the check is on the record. Its address: {address_text}; "
+            f"at the top of the quoted redshift range: {top_text}. It does not "
+            "score: it lies outside both registered windows at both ends of the "
+            f"quoted redshift range, {floor_text}, and {redshift_text}. Nothing "
+            "in the registration moves."
+        )
+    note = (
+        f"The {words(len(readings))} readings above are recomputed from z, "
+        "z_uncertainty and dm_pc_cm3 by tests/test_frb_lattice.py, and this "
+        "verdict and this note are generated from those readings; none of them "
+        "is copied into this file by hand."
+    )
+    return {"verdict": verdict, "note": note}
+
+
 def _same(text: str, value) -> bool:
     """Does this literal already say the computed value?"""
     try:
@@ -366,13 +447,20 @@ def _render_strings(items: list[str], indent: int) -> str:
     return "[\n" + body + "\n" + pad + "]"
 
 
-def _replace_block(text: str, key: str, value, where: str):
+def _replace_block(
+    text: str, key: str, value, where: str, occurrence: int = 0, expected: int = 1
+):
     """Swap a string or a list of strings, whatever it spans."""
-    head = re.search(
-        r'^(?P<indent>[ \t]*)"%s":' % re.escape(key), text, re.MULTILINE
+    found = list(
+        re.finditer(
+            r'^(?P<indent>[ \t]*)"%s":' % re.escape(key), text, re.MULTILINE
+        )
     )
-    if head is None:
-        raise SystemExit(f"{key}: no line in {where}")
+    if len(found) != expected:
+        raise SystemExit(
+            f"{key}: expected {expected} line(s) in {where}, found {len(found)}"
+        )
+    head = found[occurrence]
     start = head.end()
     while start < len(text) and text[start] in " \t\r\n":
         start += 1
@@ -410,6 +498,16 @@ def sync_record(path: str, summary: dict, record: dict) -> list[tuple[str, objec
         text, was = _replace_block(text, key, value, path)
         if was is not None:
             changes.append((PROSE_PATHS[key], was, value))
+
+    for position, entry in enumerate(logged):
+        for key, value in external_check_prose(entry, record).items():
+            text, was = _replace_block(
+                text, key, value, path, position, len(logged)
+            )
+            if was is not None:
+                changes.append(
+                    (f"external_checks[{entry['name']}].{key}", was, value)
+                )
 
     if changes:
         with open(path, "w", encoding="utf-8") as handle:
@@ -587,6 +685,39 @@ class FrbInvariantTests(unittest.TestCase):
                     msg=f"external_checks[{entry['name']}].{key} has drifted from the computation",
                 )
 
+    def test_the_logged_prose_quotes_the_computed_readings(self):
+        for entry in self.record["external_checks"]:
+            prose = external_check_prose(entry, self.record)
+            self.assertEqual(
+                entry["verdict"], prose["verdict"],
+                msg=f"external_checks[{entry['name']}].verdict has drifted from the computation",
+            )
+            self.assertEqual(
+                entry["note"], prose["note"],
+                msg=f"external_checks[{entry['name']}].note has drifted from the computation",
+            )
+
+    def test_a_logged_burst_that_reaches_the_window_reports_its_address_first(self):
+        entry = json.loads(json.dumps(self.record["external_checks"][0]))
+        entry.update({"z": 1.4, "z_uncertainty": 0.01})
+        readings = external_check_readings(entry, self.record)
+        window = self.record["prediction"]["window_A"]
+        self.assertTrue(
+            float(window[0]) <= readings["total_address"] <= float(window[1]),
+            msg="the test burst did not land in the registered window",
+        )
+        prose = external_check_prose(entry, self.record)
+        self.assertTrue(
+            prose["verdict"].startswith(
+                f"Address: {entry['name']}, z = {entry['z']}, "
+                f"DM = {entry['dm_pc_cm3']} pc cm-3, A = "
+            ),
+            msg="a window hit did not report the address first",
+        )
+        self.assertNotIn("outside both registered windows", prose["verdict"])
+        self.assertIs(entry["scores"], False)
+        self.assertIn("remains unscored", prose["verdict"])
+
     # ---- the writer, on a record with more than one logged burst ----------
 
     PROBE = "FRB 20990101A"
@@ -639,9 +770,11 @@ class FrbInvariantTests(unittest.TestCase):
                 {f"external_checks[{self.PROBE}]"},
                 msg="the writer touched the burst that was already in sync",
             )
+            second = record["external_checks"][1]
             self.assertEqual(
                 len(changes),
-                len(external_check_readings(record["external_checks"][1], record)),
+                len(external_check_readings(second, record))
+                + len(external_check_prose(second, record)),
             )
             with open(path, encoding="utf-8") as handle:
                 repaired = handle.read()
@@ -658,6 +791,9 @@ class FrbInvariantTests(unittest.TestCase):
                     after["external_checks"][1], after
                 )["total_address"],
             )
+            prose = external_check_prose(after["external_checks"][1], after)
+            self.assertEqual(after["external_checks"][1]["verdict"], prose["verdict"])
+            self.assertEqual(after["external_checks"][1]["note"], prose["note"])
             again = sync_record(path, self.summary, after)
             self.assertEqual(again, [], msg="a rerun rewrote a record that matched")
 
@@ -696,6 +832,35 @@ class FrbInvariantTests(unittest.TestCase):
                 fixed = json.load(handle)
             self.assertEqual(fixed["external_checks"][1]["total_address"], good)
             self.assertEqual(fixed["external_checks"][0], synced["external_checks"][0])
+
+    def test_the_sync_rewrites_a_verdict_that_claims_too_much(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, _ = self._record_with_a_second_burst(tmp)
+            with open(path, encoding="utf-8") as handle:
+                record = json.load(handle)
+            sync_record(path, self.summary, record)
+            key = f'      "name": "{self.PROBE}"'
+            with open(path, encoding="utf-8") as handle:
+                head, tail = handle.read().split(key, 1)
+            old = '      "verdict": '
+            start = tail.index(old) + len(old)
+            end = tail.index("\n", start)
+            tail = tail[:start] + json.dumps("This burst is in the window.") + "," + tail[end:]
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(head + key + tail)
+            with open(path, encoding="utf-8") as handle:
+                tampered = json.load(handle)
+            repaired = sync_record(path, self.summary, tampered)
+            self.assertEqual(
+                [dotted for dotted, _, _ in repaired],
+                [f"external_checks[{self.PROBE}].verdict"],
+            )
+            with open(path, encoding="utf-8") as handle:
+                fixed = json.load(handle)
+            expected = external_check_prose(fixed["external_checks"][1], fixed)
+            self.assertEqual(fixed["external_checks"][1]["verdict"], expected["verdict"])
+            self.assertIs(fixed["external_checks"][1]["scores"], False)
+            self.assertEqual(fixed["external_checks"][0], tampered["external_checks"][0])
 
     def test_the_record_marks_what_it_does_not_check(self):
         findings = self.record["sample_extension"]["findings"]
